@@ -5,7 +5,7 @@
 (function () {
   const C = FB.CONFIG, G = C.goal, R = C.ball.radius, Col = C.colors;
   const W = {};
-  let renderer, scene, camera;
+  let renderer, scene, camera;1
   const camStart = new THREE.Vector3();
   const lookTarget = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
