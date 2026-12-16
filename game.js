@@ -1,267 +1,308 @@
-// =====================================================
-//  game.js — логіка гри: стани (меню → приціл → удар → політ → результат),
-//  рахунок, рівні, інтерфейс (HUD), головний цикл.
-// =====================================================
+// game.js: кар'єра (клуб → сезон → таблиця), паси, захисники, удари
 (function () {
-  const C = FB.CONFIG, Gc = C.goal, R = C.ball.radius;
+  const C = FB.CONFIG, R = C.ball.radius;
   const W = FB.World, P = FB.Physics, Input = FB.Input;
-  const clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
-  const lerp = function (a, b, t) { return a + (b - a) * t; };
-  const rnd = function (a, b) { return a + Math.random() * (b - a); };
-  const $ = function (id) { return document.getElementById(id); };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const $ = (id) => document.getElementById(id);
+
+  // [назва, футболка, шорти]
+  const CLUBS = [
+    ["Динамо", "#ffffff", "#0057b7"], ["Шахтар", "#ff7a00", "#111111"],
+    ["Полісся", "#2fb84f", "#ffd500"], ["Карпати", "#0a7d3b", "#ffffff"],
+    ["Зоря", "#222222", "#ffffff"], ["Кривбас", "#d93a3a", "#ffffff"]
+  ];
 
   const S = {
-    state: "menu",           // menu | aim | kicking | flight | result | over
-    ball: new P.Ball(),
-    keeper: new FB.Keeper(),
-    colliders: [],
-    shotNo: 0, goals: 0, points: 0, level: 1,
-    results: [], wallOn: true, best: 0,
-    acc: 0, flightT: 0, kickT: 0, timer: 0,
-    pending: null, pendingCurve: 0,
-    scored: false, scoreT: 0, goalInfo: null,
-    touchT: null, touched: {}, lastSfx: -1
+    state: "menu", ball: new P.Ball(), keeper: new FB.Keeper(),
+    my: 0, str: [], table: [], fixtures: [], round: 0, opp: 1,
+    chance: 0, g: 0, og: 0, mates: [], defs: [], carrier: null,
+    target: null, acc: 0, t: 0, timer: 0, goalT: 0, touched: null
   };
 
-  // ---------- інтерфейс ----------
   let toastTimer = 0;
   function toast(text, ms) {
-    const t = $("toast");
-    t.textContent = text; t.classList.add("show");
-    toastTimer = ms || 1400;
+    $("toast").textContent = text; $("toast").classList.add("show");
+    toastTimer = ms || 1500;
   }
-  function showBanner(main, sub, cls) {
+  function banner(main, sub, cls) {
     $("bannerMain").textContent = main;
-    $("bannerSub").innerHTML = sub || "";
-    $("banner").className = "show " + (cls || "");
+    $("bannerSub").textContent = sub || "";
+    $("banner").className = main ? "show " + cls : "";
   }
-  function hideBanner() { $("banner").className = ""; }
 
-  function updateHud() {
-    $("score").textContent = S.points;
-    $("level").textContent = S.level;
-    const el = $("shots");
-    el.innerHTML = "";
-    for (let i = 0; i < C.round.shots; i++) {
-      const d = document.createElement("i");
-      const r = S.results[i];
-      if (r) d.className = r === "goal" ? "g" : "m";
-      else if (i === S.results.length && S.state !== "over" && S.state !== "menu") d.className = "cur";
-      el.appendChild(d);
+  // ---------- гравці з кубиків ----------
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  function man(shirt, shorts) {
+    const g = new THREE.Group();
+    [[.3, .75, .3, shorts, -.17, .375], [.3, .75, .3, shorts, .17, .375],
+     [.72, .75, .38, shirt, 0, 1.125], [.22, .7, .24, shirt, -.48, 1.1],
+     [.22, .7, .24, shirt, .48, 1.1], [.46, .46, .46, "#f1c27d", 0, 1.73],
+     [.5, .16, .5, "#4a2f1b", 0, 1.96]].forEach((p) => {
+      const m = new THREE.Mesh(box, new THREE.MeshLambertMaterial({ color: p[3] }));
+      m.scale.set(p[0], p[1], p[2]); m.position.set(p[4], p[5], 0); g.add(m);
+    });
+    W.scene.add(g);
+    return g;
+  }
+  function place(p) { p.mesh.position.set(p.x, 0, p.z); }
+  function moveTo(p, x, z, speed, dt) {
+    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);
+    if (d > 0.05) {
+      const s = Math.min(d, speed * dt);
+      p.x += dx / d * s; p.z += dz / d * s;
+      p.mesh.rotation.y = Math.atan2(dx, dz);
     }
+    place(p);
+  }
+  function clearPeople() {
+    S.mates.concat(S.defs, S.carrier ? [S.carrier] : []).forEach((p) => W.scene.remove(p.mesh));
+    S.mates = []; S.defs = []; S.carrier = null;
+  }
+  const half = () => (window.innerWidth < window.innerHeight ? 4 : 9);
+
+  // ---------- меню і сезон ----------
+  function panel(id, title, html) {
+    const el = $(id).querySelector(".panel");
+    el.style.maxHeight = "96vh";
+    el.innerHTML = "<h1>" + title + "</h1>" + html;
+    $(id).classList.remove("hidden");
+    return el;
   }
 
-  FB.Game = {};
-  FB.Game.refreshText = function () {
-    $("btnWall").textContent = FB.t(S.wallOn ? "wallOn" : "wallOff");
-    $("btnLang").textContent = FB.t("langBtn");
-    $("hint").textContent = FB.t("hint");
-    $("menuBest").textContent = S.best;
-  };
-
-  // ---------- збереження рекорду ----------
-  function loadBest() { try { S.best = parseInt(localStorage.getItem("fb_best") || "0", 10) || 0; } catch (e) { S.best = 0; } }
-  function saveBest() { try { localStorage.setItem("fb_best", String(S.best)); } catch (e) {} }
-
-  // ---------- хід гри ----------
-  function startGame() {
-    FB.Sfx.unlock();
-    S.shotNo = 0; S.goals = 0; S.points = 0; S.level = 1; S.results = [];
-    $("menu").classList.add("hidden");
+  function chooseClub() {
+    S.state = "menu";
+    clearPeople(); banner("");
     $("over").classList.add("hidden");
+    const el = panel("menu", "ОБЕРИ КЛУБ",
+      '<p class="how">Проведи до партнера: пас. Проведи у ворота: удар.</p>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
+      CLUBS.map((c) => '<button class="small" style="border-bottom:10px solid ' + c[1] + '">' + c[0] + "</button>").join("") +
+      "</div>");
+    el.querySelectorAll("button").forEach((b, i) => { b.onclick = () => startSeason(i); });
+  }
+
+  function startSeason(i) {
+    FB.Sfx.unlock();
+    S.my = i; S.round = 0;
+    S.str = CLUBS.map(() => 1 + Math.floor(Math.random() * 8));   // випадкові рівні
+    S.table = CLUBS.map((c, n) => ({ n: n, pts: 0, gf: 0, ga: 0 }));
+    const others = CLUBS.map((c, n) => n).filter((n) => n !== i).sort(() => Math.random() - 0.5);
+    S.fixtures = others.concat(others);                           // два кола
+    $("menu").classList.add("hidden");
+    startMatch();
+  }
+
+  function startMatch() {
+    $("over").classList.add("hidden");
+    S.opp = S.fixtures[S.round];
+    S.chance = 0; S.g = 0; S.og = 0;
     FB.Sfx.whistle();
-    newShot();
+    newChance();
+    toast(CLUBS[S.opp][0] + ", рівень " + S.str[S.opp], 2200);
   }
 
-  function newShot() {
-    S.shotNo++;
-    const x = rnd(C.spot.xMin, C.spot.xMax), z = rnd(C.spot.distMin, C.spot.distMax);
-    S.ball.reset(x, z);
-    S.keeper.reset();
-    const n = S.wallOn ? Math.min(4, 2 + Math.floor((S.level - 1) / 3)) : 0;
-    const wallCols = W.buildWall(x, z, n);
-    S.colliders = W.goalColliders.concat(wallCols, [S.keeper.collider]);
-    W.placeKicker(x, z);
-    W.aimCamera(x, z);
-    S.scored = false; S.touchT = null; S.touched = {}; S.goalInfo = null;
-    S.state = "aim";
-    Input.clear();
-    Input.enabled = true;
-    hideBanner();
-    const h = $("hint");
-    h.classList.toggle("hidden", S.shotNo > 2);
-    updateHud();
+  function hud() {
+    $("score").textContent = S.g + ":" + S.og;
+    $("level").textContent = (S.round + 1) + "/" + S.fixtures.length;
+    let h = "";
+    for (let i = 0; i < C.round.shots; i++) h += '<i class="' + (i < S.chance - 1 ? "g" : i === S.chance - 1 ? "cur" : "") + '"></i>';
+    $("shots").innerHTML = h;
   }
 
+  // випадковий момент: ти з м'ячем, 2-3 партнери, захисники, воротар
+  function newChance() {
+    clearPeople(); banner("");
+    S.chance++;
+    const me = CLUBS[S.my], him = CLUBS[S.opp], w = half();
+    const x = rnd(-w, w) * 0.7, z = rnd(17, 23);
+    S.ball.reset(x, z); S.keeper.reset();
+    S.carrier = { x: x + 0.7, z: z + 0.4, mesh: man(me[1], me[2]) };
+    place(S.carrier); S.carrier.mesh.rotation.y = Math.PI;
+    const n = 2 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < n; i++) {
+      const m = { x: -w + 2 * w * (i + rnd(0.2, 0.8)) / n, z: rnd(9, z - 4), mesh: man(me[1], me[2]) };
+      m.tx = clamp(m.x + rnd(-2, 2), -w, w); m.tz = rnd(5, 9);
+      m.mesh.rotation.y = Math.PI; place(m); S.mates.push(m);
+    }
+    // перший захисник пресингує, решта опікають партнерів
+    const count = S.str[S.opp] > 4 ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const m = S.mates[i - 1];
+      const d = { x: m ? m.x + rnd(-1.5, 1.5) : x + rnd(-3, 3), z: m ? m.z - 2.5 : z - 7, mesh: man(him[1], him[2]) };
+      place(d); S.defs.push(d);
+    }
+    aim();
+  }
+
+  function aim() {
+    const b = S.ball;
+    W.camera.position.set(b.x * 0.5, 6.5, b.z + 9);
+    W.camera.lookAt(b.x * 0.2, 0, b.z * 0.4);
+    W.camera.updateMatrixWorld();
+    S.state = "aim"; S.target = null; S.touched = null;
+    Input.clear(); Input.enabled = true;
+    hud();
+  }
+
+  // ---------- пас або удар ----------
   function onSwipe(r) {
     if (S.state !== "aim") return;
     if (r.error) { toast(FB.t(r.error === "short" ? "tooShort" : "wrongDir")); return; }
-    const tgt = W.screenToGoal(r.endX, r.endY);
-    const tx = clamp(tgt.x, -8, 8), ty = clamp(tgt.y, 0.12, 4.2);
-    const hv = lerp(C.power.min, C.power.max, r.power);
-    const curve = r.curve * C.swipe.curveForce;
-    S.pending = P.solveShot(S.ball.x, S.ball.z, tx, ty, hv, curve);
-    S.pendingCurve = curve;
-    Input.enabled = false;
-    $("hint").classList.add("hidden");
-    toast(FB.t("power", { p: Math.round(r.power * 100) }), 900);
-    S.state = "kicking"; S.kickT = 0;
-    W.startKick();
-  }
-
-  function launch() {
-    const b = S.ball, p = S.pending;
-    b.vx = p.vx; b.vy = p.vy; b.vz = p.vz; b.curve = S.pendingCurve; b.live = true;
-    S.keeper.trigger(b, S.level);
+    const v = new THREE.Vector3(), h = window.innerHeight;
+    let mate = null, best = 0.09 * h;
+    S.mates.forEach((m) => {
+      v.set(m.x, 1, m.z).project(W.camera);
+      const d = Math.hypot((v.x + 1) / 2 * window.innerWidth - r.endX, (1 - v.y) / 2 * h - r.endY);
+      if (d < best) { best = d; mate = m; }
+    });
+    const b = S.ball;
+    if (mate) {
+      const dx = mate.x - b.x, dz = mate.z - b.z, d = Math.hypot(dx, dz), sp = 7 + 1.4 * d;
+      b.vx = dx / d * sp; b.vz = dz / d * sp; b.vy = 0; b.curve = 0;
+      S.target = mate;
+    } else {
+      const g = W.screenToGoal(r.endX, r.endY);
+      const hv = C.power.min + (C.power.max - C.power.min) * r.power;
+      const curve = r.curve * C.swipe.curveForce;
+      const s = P.solveShot(b.x, b.z, clamp(g.x, -8, 8), clamp(g.y, 0.12, 4.2), hv, curve);
+      b.vx = s.vx; b.vy = s.vy; b.vz = s.vz; b.curve = curve;
+      S.keeper.trigger(b, S.str[S.opp]);
+    }
+    b.live = true; Input.enabled = false;
+    S.state = "flight"; S.t = 0; S.acc = 0;
     FB.Sfx.kick();
-    S.state = "flight"; S.flightT = 0; S.acc = 0; S.lastSfx = -1;
   }
 
   function onContact(kind) {
-    const b = S.ball;
     if (kind === "goal") {
-      if (!S.scored) { S.scored = true; S.scoreT = S.flightT; S.goalInfo = { x: b.x, y: b.y }; FB.Sfx.goal(); }
-      return;
-    }
-    S.touched[kind] = S.flightT;
-    if (S.touchT === null) S.touchT = S.flightT;
-    if (S.flightT - S.lastSfx > 0.12) {
-      S.lastSfx = S.flightT;
-      if (kind === "post") FB.Sfx.post();
-      else if (kind === "keeper") FB.Sfx.save();
-      else FB.Sfx.thud();
+      if (!S.goalT) { S.goalT = S.t || 0.01; FB.Sfx.goal(); }
+    } else if (!S.touched) {
+      S.touched = kind;
+      if (kind === "post") FB.Sfx.post(); else if (kind === "keeper") FB.Sfx.save(); else FB.Sfx.thud();
     }
   }
 
-  function stepPhysics(dt) {
-    const step = C.physics.step, b = S.ball, k = S.keeper;
+  function physics(dt) {
+    const cols = W.goalColliders.concat([S.keeper.collider], S.defs.map((d) => ({
+      kind: "def", rest: 0.4, minx: d.x - 0.4, maxx: d.x + 0.4, miny: 0, maxy: 1.95, minz: d.z - 0.4, maxz: d.z + 0.4
+    })));
+    const step = C.physics.step;
     S.acc += dt;
-    let n = 0;
-    while (S.acc >= step && n < 20) {
-      b.step(step, S.colliders, onContact);
-      k.update(step); k.updateCollider();
-      S.acc -= step; S.flightT += step; n++;
+    for (let n = 0; S.acc >= step && n < 20; n++) {
+      S.ball.step(step, cols, onContact);
+      S.keeper.update(step); S.keeper.updateCollider();
+      S.acc -= step; S.t += step;
     }
   }
 
-  function checkEnd() {
-    const b = S.ball;
-    if (S.scored) { if (S.flightT - S.scoreT > 1.0) finish(); return; }
-    const out = b.z < -1.0 || b.z > 45 || Math.abs(b.x) > 40;
-    const stopped = b.y <= R + 0.01 && b.speed() < 0.8 && S.flightT > 0.5;
-    const touchDone = S.touchT !== null && S.flightT - S.touchT > 1.0;
-    if (out || stopped || touchDone || S.flightT > C.physics.maxFlight) finish();
-  }
-
-  function finish() {
-    let res = "miss";
-    if (S.scored) res = "goal";
-    else if (S.touched.keeper !== undefined) res = "saved";
-    else if (S.touched.wall !== undefined) res = "wall";
-    else if (S.touched.post !== undefined) res = "post";
-
+  // кінець моменту; суперник теж може забити
+  function finish(text, goal) {
+    if (goal) S.g++;
     let sub = "";
-    if (res === "goal") {
-      let pts = 100;
-      const gi = S.goalInfo || { x: 0, y: 1 };
-      const corner = Math.abs(gi.x) > Gc.width / 2 - 0.9;
-      const top = gi.y > Gc.height - 0.75;
-      if (corner && top) { pts += 100; sub += FB.t("bonusTop") + "<br>"; }
-      else if (corner) { pts += 50; sub += FB.t("bonusCorner") + "<br>"; }
-      if (Math.abs(S.pendingCurve) > 12) { pts += 30; sub += FB.t("bonusCurve") + "<br>"; }
-      S.points += pts; S.goals++;
-      const lv = Math.min(C.round.maxLevel, 1 + Math.floor(S.goals / C.round.levelEvery));
-      if (lv > S.level) { S.level = lv; sub += "<br>" + FB.t("levelUp", { l: lv }); }
-      S.results.push("goal");
-      showBanner(FB.t("goal"), sub, "goal");
-      S.timer = 2.6;
-    } else {
-      S.results.push("miss");
-      showBanner(FB.t(res), "", "bad");
-      if (res === "miss") FB.Sfx.miss();
-      S.timer = 1.9;
-    }
-    S.state = "result";
-    updateHud();
+    if (Math.random() < 0.05 + 0.04 * S.str[S.opp]) { S.og++; sub = "А тим часом суперник забив"; }
+    banner(text, sub, goal ? "goal" : "bad");
+    S.state = "result"; S.timer = 2.2; S.goalT = 0; Input.enabled = false; Input.clear();
+    hud();
   }
 
-  function gameOver() {
+  function record(a, b, ga, gb) {
+    const x = S.table[a], y = S.table[b];
+    x.gf += ga; x.ga += gb; y.gf += gb; y.ga += ga;
+    if (ga > gb) x.pts += 3; else if (gb > ga) y.pts += 3; else { x.pts++; y.pts++; }
+  }
+
+  function endMatch() {
     S.state = "over";
-    const isBest = S.points > S.best;
-    if (isBest) { S.best = S.points; saveBest(); }
-    $("overGoals").textContent = FB.t("overGoals", { g: S.goals, n: C.round.shots });
-    $("overScore").textContent = FB.t("overScore", { p: S.points });
-    $("overBest").textContent = isBest ? FB.t("newBest") : FB.t("overBest", { b: S.best });
-    $("over").classList.remove("hidden");
-    updateHud();
-    FB.Game.refreshText();
+    record(S.my, S.opp, S.g, S.og);
+    // інші матчі туру: сильніші забивають частіше
+    const rest = S.table.map((t) => t.n).filter((n) => n !== S.my && n !== S.opp).sort(() => Math.random() - 0.5);
+    const goals = (n) => [0, 1, 2, 3, 4].filter(() => Math.random() < 0.08 + 0.05 * S.str[n]).length;
+    for (let i = 0; i + 1 < rest.length; i += 2) record(rest[i], rest[i + 1], goals(rest[i]), goals(rest[i + 1]));
+    S.round++;
+    const sorted = S.table.slice().sort((a, b) => b.pts - a.pts || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+    const last = S.round >= S.fixtures.length;
+    const place1 = sorted.findIndex((t) => t.n === S.my) + 1;
+    const title = last ? (place1 === 1 ? "ТИ ЧЕМПІОН!" : "СЕЗОН: " + place1 + " МІСЦЕ") : CLUBS[S.my][0] + " " + S.g + ":" + S.og + " " + CLUBS[S.opp][0];
+    const rows = sorted.map((t, i) => '<p class="how" style="' + (t.n === S.my ? "color:#ffd84a" : "") + '">' +
+      (i + 1) + ". " + CLUBS[t.n][0] + " " + t.pts + " (" + t.gf + ":" + t.ga + ")</p>").join("");
+    const el = panel("over", title, rows + "<button>" + (last ? "НОВИЙ СЕЗОН" : "НАСТУПНИЙ МАТЧ") + "</button>");
+    el.querySelector("button").onclick = last ? chooseClub : startMatch;
   }
 
   // ---------- головний цикл ----------
   function update(dt) {
     W.updateClouds(dt);
-    W.updateKicker(dt);
-    const k = S.keeper;
-
     if (toastTimer > 0) { toastTimer -= dt * 1000; if (toastTimer <= 0) $("toast").classList.remove("show"); }
+    const b = S.ball, k = S.keeper, lvl = S.str[S.opp] || 1;
 
-    switch (S.state) {
-      case "aim":
-        k.update(dt); k.updateCollider();
-        break;
-      case "kicking":
-        k.update(dt); k.updateCollider();
-        S.kickT += dt;
-        if (S.kickT >= 0.18) launch();
-        break;
-      case "flight":
-        stepPhysics(dt);
-        checkEnd();
-        W.follow(dt, S.ball);
-        break;
-      case "result":
-        stepPhysics(dt);
-        W.follow(dt, S.ball);
-        S.timer -= dt;
-        if (S.timer <= 0) {
-          hideBanner();
-          if (S.results.length >= C.round.shots) gameOver(); else newShot();
-        }
-        break;
-      default:
-        k.update(dt); k.updateCollider();
+    if (S.state === "aim" || S.state === "flight") {
+      S.mates.forEach((m) => {
+        if (m === S.target) moveTo(m, b.x, b.z, 5, dt);
+        else moveTo(m, m.tx, m.tz, 1.6, dt);
+      });
+      S.defs.forEach((d, i) => {
+        const m = S.mates[i - 1];
+        if (!m) moveTo(d, b.x, b.z, 1.1 + 0.18 * lvl, dt);
+        else moveTo(d, m.x * 0.85, m.z - 1.8, 0.8 + 0.15 * lvl, dt);
+      });
     }
-    W.setBall(S.ball);
+
+    if (S.state === "aim") {
+      k.update(dt); k.updateCollider();
+      if (S.defs.some((d) => Math.hypot(d.x - b.x, d.z - b.z) < 0.8)) finish("ВІДІБРАЛИ!");
+    } else if (S.state === "flight") {
+      physics(dt);
+      const m = S.target;
+      if (S.goalT) { if (S.t - S.goalT > 0.8) finish("ГОЛ!", true); }
+      else if (m && !S.touched && Math.hypot(m.x - b.x, m.z - b.z) < 0.9) {
+        // партнер прийняв пас: тепер ти граєш за нього
+        S.mates.splice(S.mates.indexOf(m), 1);
+        S.mates.push(S.carrier);
+        S.carrier.tx = clamp(S.carrier.x, -half(), half()); S.carrier.tz = Math.max(6, m.z - 2);
+        S.carrier = m;
+        b.reset(m.x, m.z - 0.6);
+        m.x += 0.7; m.z += 0.4; place(m); m.mesh.rotation.y = Math.PI;
+        aim();
+      } else if (S.t > 0.5 && (b.speed() < 1 || S.t > C.physics.maxFlight || b.z < -1 || Math.abs(b.x) > 30 ||
+                 (S.touched && S.t > 1.5))) {
+        const names = { keeper: "ВОРОТАР ВІДБИВ!", def: "ЗАХИСНИК!", post: "ШТАНГА!" };
+        finish(names[S.touched] || (m ? "ВТРАТА!" : "МИМО!"));
+      }
+    } else if (S.state === "result") {
+      physics(dt);
+      S.timer -= dt;
+      if (S.timer <= 0) {
+        if (S.chance >= C.round.shots) { banner(""); endMatch(); } else newChance();
+      }
+    } else {
+      k.update(dt); k.updateCollider();
+    }
+    W.setBall(b);
     W.setKeeper(k);
   }
 
+  FB.Game = { refreshText: function () {} };
   FB.Game.init = function () {
     W.init($("scene"));
     Input.init($("trail"), onSwipe);
-    loadBest();
     FB.applyLang();
-
-    $("btnPlay").addEventListener("click", startGame);
-    $("btnAgain").addEventListener("click", startGame);
-    $("btnWall").addEventListener("click", function () { S.wallOn = !S.wallOn; FB.Game.refreshText(); });
-    $("btnLang").addEventListener("click", function () { FB.toggleLang(); });
-
-    // фон для меню: стартова сцена з м'ячем
+    W.kicker.group.visible = false;
+    const labels = document.querySelectorAll("#topbar .box span");
+    ["РАХУНОК", "МОМЕНТИ", "ТУР"].forEach((t, i) => { labels[i].textContent = t; });
+    $("hint").classList.add("hidden");
     S.ball.reset(0, 18);
-    W.buildWall(0, 18, 0);
-    W.placeKicker(0, 18);
     W.aimCamera(0, 18);
-    updateHud();
+    chooseClub();
 
     let last = performance.now();
-    function loop(now) {
-      const dt = Math.min(0.05, (now - last) / 1000);
+    (function loop(now) {
+      const dt = clamp((now - last) / 1000, 0, 0.05);
       last = now;
       update(dt);
       W.render();
       Input.draw(now);
       requestAnimationFrame(loop);
-    }
-    requestAnimationFrame(loop);
+    })(last);
   };
 })();
