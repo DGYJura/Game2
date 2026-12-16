@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Blocky Football</title>
+<title>Blocky Football: кар’єра</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
@@ -15,9 +15,9 @@
 
 <div id="hud">
   <div id="topbar">
-    <div class="box"><span data-i18n="score"></span><b id="score">0</b></div>
-    <div class="box"><span data-i18n="shotsLbl"></span><div id="shots"></div></div>
-    <div class="box"><span data-i18n="level"></span><b id="level">1</b></div>
+    <div class="box"><span></span><b id="score">0:0</b></div>
+    <div class="box"><span></span><div id="shots"></div></div>
+    <div class="box"><span></span><b id="level">1</b></div>
   </div>
   <div id="banner"><div id="bannerMain"></div><div id="bannerSub"></div></div>
   <div id="hint"></div>
@@ -26,33 +26,22 @@
 
 <div id="menu" class="overlay">
   <div class="panel">
-    <h1 data-i18n="title"></h1>
-    <p class="sub" data-i18n="subtitle"></p>
-    <p class="how" data-i18n="how1"></p>
-    <p class="how" data-i18n="how2"></p>
-    <p class="how" data-i18n="how3"></p>
-    <button id="btnPlay" data-i18n="play"></button>
-    <div class="row">
-      <button id="btnWall" class="small"></button>
-      <button id="btnLang" class="small"></button>
-    </div>
-    <p class="best"><span data-i18n="best"></span>: <b id="menuBest">0</b></p>
+    <h1>КАР’ЄРА</h1>
+    <p class="how">Якщо цей напис не зникає, новий game.js не запустився. Перевір, що він лежить поруч з index.html і називається саме game.js.</p>
+    <p class="how" id="err"></p>
   </div>
 </div>
 
-<div id="over" class="overlay hidden">
-  <div class="panel">
-    <h1 data-i18n="overTitle"></h1>
-    <p class="big" id="overGoals"></p>
-    <p class="big" id="overScore"></p>
-    <p class="best" id="overBest"></p>
-    <button id="btnAgain" data-i18n="again"></button>
-  </div>
-</div>
+<div id="over" class="overlay hidden"><div class="panel"></div></div>
 
-<!-- Three.js (потрібен інтернет) -->
+<script>
+  // показує помилку прямо на екрані (зручно на телефоні)
+  window.addEventListener("error", function (e) {
+    var p = document.getElementById("err");
+    if (p) p.textContent = "Помилка: " + e.message + " (" + String(e.filename).split("/").pop() + ":" + e.lineno + ")";
+  });
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<!-- Наші файли. Порядок важливий! -->
 <script src="config.js"></script>
 <script src="i18n.js"></script>
 <script src="sfx.js"></script>
@@ -60,7 +49,7 @@
 <script src="keeper.js"></script>
 <script src="world.js"></script>
 <script src="input.js"></script>
-<script src="game.js"></script>
+<script src="game.js?v=2"></script>
 <script src="main.js"></script>
 </body>
 </html>
